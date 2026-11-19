@@ -317,6 +317,21 @@ void Directories() {
     Check(!DescriptorIsOpen_nid_no_patch(owned));
 }
 
+void DirectoryClosedThroughStream(const std::filesystem::path& root) {
+    std::ofstream(root / "app0" / "StreamClose.txt", std::ios::binary) << "abc";
+    const int directory = sceKernelOpen("/app0/sce_sys/Concurrent", SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_DIRECTORY, 0);
+    Check(directory >= 0);
+    auto* stream = fdopen_nid_postfix(directory, "r");
+    Check(stream != nullptr);
+    Check(fclose_nid_postfix(stream) == 0);
+    const int file = sceKernelOpen("/app0/StreamClose.txt", SCE_KERNEL_O_RDONLY, 0);
+    Check(file == directory);
+    char data[4]{};
+    Check(sceKernelRead(file, data, sizeof(data)) == 3);
+    Check(sceKernelClose(file) == 0);
+    Check(std::filesystem::remove(root / "app0" / "StreamClose.txt"));
+}
+
 void Reads() {
     const auto expected = AppArchiveFixture::Pattern(BigSize);
     const int fd = sceKernelOpen("/app0/data/big.BIN", SCE_KERNEL_O_RDONLY, 0);
@@ -414,10 +429,18 @@ void Refusals() {
     Check(NotImplemented([fd] { (void)fdopen_nid_postfix(fd, "r"); }));
     Check(NotImplemented([fd] { (void)flock_nid_postfix(fd, 1); }));
     Check(NotImplemented([fd] { alignas(8) char statfs[512]; (void)_fstatfs_nid_postfix(fd, reinterpret_cast<KernelStatfs*>(statfs)); }));
-    Check(NotImplemented([fd] { (void)ftruncate_nid_postfix(fd, 0); }));
+    Check(ftruncate_nid_postfix(fd, 0) == -1 && *__error_nid_postfix() == 22);
+    Check(ftruncate_nid_postfix(fd, 8) == -1 && *__error_nid_postfix() == 22);
+    Check(sceKernelFtruncate(fd, 0) == SCE_KERNEL_ERROR_EINVAL);
     Check(NotImplemented([fd] { (void)sceKernelFsync(fd); }));
     Check(NotImplemented([fd] { (void)sceKernelFdatasync(fd); }));
-    Check(NotImplemented([fd] { char entries[512]; (void)sceKernelGetdents(fd, entries, sizeof(entries)); }));
+    char entries[512];
+    std::int64_t base = -1;
+    Check(sceKernelGetdents(fd, entries, sizeof(entries)) == SCE_KERNEL_ERROR_EINVAL);
+    Check(sceKernelGetdirentries(fd, entries, sizeof(entries), &base) == SCE_KERNEL_ERROR_EINVAL && base == -1);
+    Check(getdirentries_nid_postfix(fd, entries, sizeof(entries), &base) == -1 && *__error_nid_postfix() == 22);
+    Check(sceKernelGetdirentries(fd, nullptr, sizeof(entries), &base) == SCE_KERNEL_ERROR_EINVAL && base == -1);
+    Check(sceKernelGetdirentries(fd, entries, 0, &base) == SCE_KERNEL_ERROR_EINVAL && base == -1);
     Check(NotImplemented([fd] { (void)sceKernelFchmod(fd, 0444); }));
     Check(NotImplemented([fd] { (void)sceKernelFutimes(fd, nullptr); }));
     FileStat status{};
@@ -498,6 +521,7 @@ int main(int argc, char** argv) {
         Archive(root);
         FileNumbers();
         ConcurrentArchiveDirectoryEntries();
+        DirectoryClosedThroughStream(root);
         Reads();
         Status();
         Refusals();
